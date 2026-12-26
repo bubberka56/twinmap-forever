@@ -151,7 +151,8 @@ function lookWhileOpen(say: (line: string) => void, allowed: () => boolean): voi
  * (its launcher names the file in APPIMAGE), on macOS only from the Applications folder.
  */
 export function updatesItself(): boolean {
-  if (process.platform === 'win32') return true
+  // Light build (20 reads a second): never updates itself, an update from the original would undo the change.
+  if (process.platform === 'win32') return false
   if (process.platform === 'linux') return !!process.env.APPIMAGE
   return process.platform === 'darwin' && app.isInApplicationsFolder()
 }
