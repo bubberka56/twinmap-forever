@@ -28,6 +28,7 @@
   import { wayOf, whereIs, zonesByArea } from '../../shared/now'
   import type { ExtTold } from '../../shared/ext'
   import { MORE_BOSS_PINS } from '../../shared/more-boss-pins'
+  import { lootOf, type Boss } from '../../shared/loot'
   import { PIN_HEIGHTS } from '../../shared/pin-heights'
   import { DUNGEON_ROUTES } from '../../shared/dungeon-routes'
   import { FIRST_ENTRANCE, MORE_DOORS } from '../../shared/dungeon-doors'
@@ -55,7 +56,8 @@
   import Glyph from './Glyph.svelte'
   import { drop, gone, still } from './motion'
   import PointLabel from './PointLabel.svelte'
-  import { ARRIVE, noRoute, routeLegs, stopAt, type Route, type Stop } from '../../shared/route'
+  import { ARRIVE, legsBetween, noRoute, routeLegs, stopAt, type Route, type Stop } from '../../shared/route'
+  import { gatherLoop, LOOP_MINUTES, loopSpeed } from '../../shared/gather-loop'
   import type { GuideMark, GuidePlace, GuideTarget } from '../../shared/guide'
   import { legsOn, type Journey, type WayLeg } from '../../shared/journey'
   import { journeyOf, type PlanAsk, type PlanLeg } from '../../shared/plan'
@@ -76,7 +78,7 @@
   // insideReady: the rooms of the buildings are converted, and their list can be asked for.
   // parchment: the continents (by their folder) whose game map is made (main/parchment.ts), with the colour of its sea.
   // explored: the pieces of each zone's map the character shown has explored (shared/sheet.ts), none to show all explored.
-  let { explored, flights, bind, stone, fast = false, shortestPath = false, planned = $bindable(null), pos, group = [], at: readAt, insideReady, quests = [], fixed = [], side, live = false, inbox = null, removed = [], set = [], gameFollows = null, journey = null, route = noRoute(), guidePlaces = [], guideTarget = null, marked = [], onroute, onunroute, onnpc, onsettings, kills, battleground, death = null, parchment, gameTime = null, gameTimeAt, skills, who = '', cls, xpLevel, level, back = $bindable(null), looking = $bindable(null), noted = false, ext = null, onmarks }: { explored?: Record<string, string[]>; flights?: number[]; bind?: string; stone?: number; fast?: boolean; shortestPath?: boolean; planned?: Journey | null; noted?: boolean; parchment?: Record<string, number[]>; gameTime?: number | null; gameTimeAt?: number; kills?: unknown; battleground?: unknown; skills?: unknown; who?: string; cls?: string; xpLevel?: number | null; level?: number; death?: Death | null; back?: (DeathPlace & { name: string; door: boolean }) | null; looking?: { zone: string; where: string } | null; journey?: Journey | null; guidePlaces?: GuideMark[]; guideTarget?: (GuideTarget & { source: string }) | null; pos: Position | undefined; at: number | undefined; insideReady: boolean; quests?: QuestPin[]; fixed?: FixedPin[]; side?: string; live?: boolean; inbox?: Inbox | null; removed?: string[]; set?: GameMark[]; gameFollows?: Pin | null; route?: Route; marked?: number[]; onroute?: (stop: Stop) => void; onunroute?: (index: number) => void; onnpc?: (pin: FixedPin | null) => void; onsettings?: (category: string) => void; group?: Companion[]; ext?: ExtTold | null; onmarks?: (ids: string[], maps: number[]) => void } = $props()
+  let { explored, flights, bind, stone, fast = false, shortestPath = false, planned = $bindable(null), pos, group = [], at: readAt, insideReady, quests = [], fixed = [], side, live = false, inbox = null, removed = [], set = [], gameFollows = null, journey = null, route = noRoute(), guidePlaces = [], guideTarget = null, marked = [], onroute, onloop, onunroute, onnpc, onboss, onsettings, kills, battleground, death = null, parchment, gameTime = null, gameTimeAt, skills, who = '', cls, xpLevel, level, back = $bindable(null), looking = $bindable(null), noted = false, ext = null, onmarks }: { explored?: Record<string, string[]>; flights?: number[]; bind?: string; stone?: number; fast?: boolean; shortestPath?: boolean; planned?: Journey | null; noted?: boolean; parchment?: Record<string, number[]>; gameTime?: number | null; gameTimeAt?: number; kills?: unknown; battleground?: unknown; skills?: unknown; who?: string; cls?: string; xpLevel?: number | null; level?: number; death?: Death | null; back?: (DeathPlace & { name: string; door: boolean }) | null; looking?: { zone: string; where: string } | null; journey?: Journey | null; guidePlaces?: GuideMark[]; guideTarget?: (GuideTarget & { source: string }) | null; pos: Position | undefined; at: number | undefined; insideReady: boolean; quests?: QuestPin[]; fixed?: FixedPin[]; side?: string; live?: boolean; inbox?: Inbox | null; removed?: string[]; set?: GameMark[]; gameFollows?: Pin | null; route?: Route; marked?: number[]; onroute?: (stop: Stop) => void; onloop?: (stops: Stop[]) => void; onunroute?: (index: number) => void; onnpc?: (pin: FixedPin | null) => void; onboss?: (boss: Boss | null) => void; onsettings?: (category: string) => void; group?: Companion[]; ext?: ExtTold | null; onmarks?: (ids: string[], maps: number[]) => void } = $props()
 
   const TOP_ZOOM = 7 // the detail of the game itself: the picture of a block is four tiles
   const PARCHMENT_ZOOM = 5 // the detail of the game's map (main/parchment.ts): about 4 yards a pixel
@@ -173,6 +175,13 @@
   let insideNpc = $state<FixedPin | null>(null)
   const labelledNpc = $derived(labelled?.npc ?? insideNpc)
   $effect(() => onnpc?.(labelledNpc))
+  // A boss clicked inside a dungeon: the panel of what it drops (BossPanel.svelte), one panel at a time with a trainer's.
+  let insideBoss = $state.raw<Boss | null>(null)
+  $effect(() => onboss?.(insideBoss))
+  const openBoss = (map: number, name: string, place: string): void => {
+    insideNpc = null
+    insideBoss = { map, name, shown: gameName(name), place }
+  }
   // Where the character is on the world map, for the distance on the label.
   let me = $state<{ units: Point; continent: Continent } | null>(null)
   // The yards and the time are those of the way on foot, where one is found: asked for the one point, again every few dozen yards.
@@ -692,7 +701,11 @@
 
   // What the middle of the map shows, for the readout, while the map does not follow the character:
   // someone moving the map to explore reads what is being looked at, not where the character stands.
+  // The zone in the middle of the map, for a gathering loop: only while the list with its command is open.
+  let loopZone = $state.raw<GameMap | null>(null)
   function look(): void {
+    const c = layersOpen && (kindsOpen === 'ore' || kindsOpen === 'herbs') && !inside ? map?.getCenter() : undefined
+    loopZone = (c && zoneAt(maps, continent, { x: c.lng, y: -c.lat })?.zone) ?? null
     if (browsing && inside) return void (looking = { zone: inside.name, where: '' }) // a dungeon opened from outside: its name, not the character's place
     if (!map || following || inside) return void (looking = null)
     // From far, where the pins of a zone are not shown, it is the continent that is looked at, not the zone in its middle.
@@ -771,7 +784,7 @@
     if (!map) return
     ground(WORLDS.find((w) => w.continent === which)!.name)
     inside = null
-    insideNpc = null
+    insideNpc = insideBoss = null
     browsing = null
     if (labelled && labelled.continent !== which) labelled = null
     showRooms([])
@@ -875,7 +888,7 @@
       name.append(p.name, document.createElement('br'), Object.assign(document.createElement('small'), { textContent: p.sub ?? t('app.now.trainer') }))
       L.marker(atYards(p.inside), { keyboard: false, icon: trainerIcon(p) })
         .bindTooltip(name, { permanent: true, direction: 'bottom', offset: [0, 11], className: 'boss-name trainer-name' })
-        .on('click', () => (insideNpc = { ...p }))
+        .on('click', () => ((insideBoss = null), (insideNpc = { ...p })))
         .addTo(insideTrainers)
     }
     insideTrainers.addTo(map)
@@ -890,7 +903,7 @@
     pins.clearLayers()
     inside = m
     labelled = null
-    insideNpc = null
+    insideNpc = insideBoss = null
     showCities()
     showCaves()
     levels = Math.max(0, ...m.pieces.filter((p) => ofDungeon(m.id, p)).map((p) => p.level))
@@ -901,14 +914,14 @@
     pinned = dungeons.length > 0
     // A boss: its skull, and its name written under it, there without the pointer on it. On a second
     // screen nobody hovers while playing. Those of the pins, then the ones the pins lacked.
-    const all = [...dungeons.flatMap((d) => d.bosses), ...MORE_BOSS_PINS.filter(([map]) => map === m.id).map(([, name, u, v]) => [name, u, v] as const)]
+    const all = [...dungeons.flatMap((d) => d.bosses.map(([name, u, v]) => [name, u, v, d.name] as const)), ...MORE_BOSS_PINS.filter(([map]) => map === m.id).map(([, name, u, v]) => [name, u, v, m.name] as const)]
     // How high each stands, where that is known: the 3D view puts it on its own floor (pins3d.ts). The 2D map has no use for it.
     const high = PIN_HEIGHTS[m.id] ?? {}
     const pinAt = (u: number, v: number, name: string): L.LatLng => L.latLng(atYards({ u, v }).lat, atYards({ u, v }).lng, high[name])
-    for (const [name, u, v] of all) {
+    for (const [name, u, v, place] of all) {
       // A rare boss is not there in every run: a silver ring, and said in its name.
       const rare = RARE_BOSSES.has(nameOfBoss(name)), shown = gameName(name)
-      bossMarks.push({ name, rare, u, v, gone: false, marker: L.marker(pinAt(u, v, name), { keyboard: false, icon: bossIcon(false, rare) }).bindTooltip(rare ? t('map.pins.rareBoss', { name: shown }) : shown, { permanent: true, direction: 'bottom', offset: [0, rare ? 11 : 9], className: 'boss-name' }).addTo(pins) })
+      bossMarks.push({ name, rare, u, v, gone: false, marker: L.marker(pinAt(u, v, name), { keyboard: false, icon: bossIcon(false, rare) }).bindTooltip(rare ? t('map.pins.rareBoss', { name: shown }) : shown, { permanent: true, direction: 'bottom', offset: [0, rare ? 11 : 9], className: 'boss-name' }).on('click', () => openBoss(m.id, name, gameName(place))).addTo(pins) })
     }
     // The entrances: each wing's, and the other doors of the map where the app knows where they put the player in
     // (Uldaman's back door). Where there are several, each is named as its door on the world map is.
@@ -996,6 +1009,15 @@
     showInside(m, wing)
     arrow.remove() // the character is not in there
     return true
+  }
+
+  /** Opens the map of a dungeon on one of its bosses, with the panel of what it drops (the shopping list, M10-F20). */
+  export function showBoss(id: number, name: string, place: string): void {
+    if (!map || !openDungeon(id, place)) return
+    stay()
+    const boss = bosses.find((b) => nameOfBoss(b.name) === nameOfBoss(name))
+    if (boss) map.setView(boss.marker.getLatLng(), map.getZoom() + 1, { animate: false })
+    openBoss(id, name, gameName(place))
   }
 
   // Back from a dungeon opened from outside: to the view the player had, or to the dungeon the character is in.
@@ -1636,6 +1658,14 @@
     holder.addEventListener('pointerup', untwist)
     holder.addEventListener('pointercancel', untwist)
     holder.addEventListener('contextmenu', (e) => e.preventDefault()) // the right button is for turning, here and in 3D
+    // The right button on a flag or a stop, 2D or 3D, is a click on it, unless it dragged: then it turned the map. Not the
+    // contextmenu event, which a Mac sends as the button goes down, before it is known to drag.
+    let pressed: { x: number; y: number } | null = null
+    over.addEventListener('pointerdown', (e) => (pressed = e.button === 2 ? { x: e.clientX, y: e.clientY } : null), heard)
+    over.addEventListener('pointerup', (e) => {
+      if (e.button !== 2 || !pressed || Math.hypot(e.clientX - pressed.x, e.clientY - pressed.y) > 3) return
+      document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>('.mine,.stop')?.click()
+    }, heard)
     made.on('move', look)
     made.on('zoomend', layout)
     made.on('moveend', layoutSoon)
@@ -1672,7 +1702,7 @@
     // there is nothing to say of a point yet.
     made.on('click', (e) => {
       if (labelled) return void (labelled = null)
-      if (inside) return void (insideNpc = null)
+      if (inside) return void (insideNpc = insideBoss = null)
       if (holder.clientWidth < 640) layersOpen = false // on a narrow map the menu would lie over the label
       const units = { x: e.latlng.lng, y: -e.latlng.lat }, found = zoneAt(maps, continent, units)
       labelled = {
@@ -1949,6 +1979,41 @@
       if (off.has(`${layer}:${p.kind}`)) return false
       const had = layer === 'fishing' ? undefined : skill[layer]
       return !had || p.need === undefined || gatherColour(p.need, had) !== 'grey'
+    }
+  }
+  // A gathering loop (M5-F21, gather-loop.ts): through the places of the kinds shown in the zone in the middle of the map, as the
+  // stops of a route that starts over. Ores that share a place are one place, with the name its pin has.
+  let loopMinutes = $state<number>(LOOP_MINUTES.find((m) => String(m) === localStorage.getItem('loopMinutes')) ?? 10)
+  let loopMaking = $state(false)
+  let loopTold = $state.raw<{ of: unknown; text: string } | null>(null) // what came of the last one, while what it was made of is still what is shown
+  const loopPlaces = $derived.by(() => {
+    const places = new Map<string, FixedPin[]>(), zone = loopZone, shown = kindShownNow()
+    if (zone) for (const p of fixed) if (p.layers[0] === kindsOpen && p.area === zone.area && shown(p)) places.set(`${p.x} ${p.y}`, [...(places.get(`${p.x} ${p.y}`) ?? []), p])
+    return { zone, pins: [...places.values()].map((of) => likeliestFirst(of, ZONE_LEVELS[zone!.id]?.[0])[0]!) }
+  })
+  async function makeLoop(): Promise<void> {
+    const of = loopPlaces, { zone, pins } = of, layer = kindsOpen, minutes = loopMinutes, on = continent
+    if (loopMaking || !zone?.rect || !isGather(layer as LayerId)) return
+    loopMaking = true
+    loopTold = null
+    try {
+      const speed = loopSpeed(level, pos), places = pins.map((p) => unitsOfPlace(zone.rect!, p.x, p.y))
+      const loop = await gatherLoop({
+        places,
+        most: minutes * 60 * speed,
+        ...(me?.continent === on && { me: { ...me.units } }),
+        far: (from, to, reach) => window.twinmap.walkFar({ continent: on, from, to, reach }).catch(() => []),
+        walk: (from, to) => window.twinmap.walk({ continent: on, from, to, side: side as 'A' | 'H' }).catch(() => null),
+      })
+      if (loop) {
+        setLayer(layer as LayerId, true)
+        layers.route = true
+        onloop?.(loop.stops.map((i) => ({ name: pins[i]!.name, continent: on, at: places[i]!, pin: { m: zone.id, x: pins[i]!.x, y: pins[i]!.y } })))
+      }
+      const told = loop && { passed: num(loop.passed), places: num(places.length), minutes: Math.max(1, Math.round(loop.yards / speed / 60)) }
+      loopTold = { of, text: told ? t(speed > RUN ? 'map.layers.loop.passedMounted' : 'map.layers.loop.passedOnFoot', told) : t('map.layers.loop.noWay') }
+    } finally {
+      loopMaking = false
     }
   }
   /** Whether a layer is on: ore, herbs and fishing for the character shown, the others as the player left them. */
@@ -2286,13 +2351,19 @@
       pin: kept.pin && { ...kept.pin },
     }
   }
+  /** The tooltip of a flag or a stop: its name, as text, and under it what a click is for. */
+  const nameAndHow = (name: string, how: string): HTMLElement => {
+    const tip = document.createElement('span')
+    tip.append(name, document.createElement('br'), Object.assign(document.createElement('span'), { className: 'how', textContent: how }))
+    return tip
+  }
   const myPinsLayer = L.layerGroup()
   $effect(() => {
     myPinsLayer.clearLayers()
-    const flag = (saved: SavedPin, gold: boolean): void => {
+    const flag = (saved: SavedPin, gold: boolean, how: string): void => {
       if (saved.continent !== continent) return
       L.marker(at(saved.at), { keyboard: false, zIndexOffset: gold ? 450 : 400, icon: L.divIcon({ className: 'door mine', iconSize: [16, 16], html: gold ? pin('flag').replaceAll(COLOURS.text, COLOURS.mine) : pin('flag') }) })
-        .bindTooltip(Object.assign(document.createElement('span'), { textContent: gold ? t('map.pins.followed', { name: saved.name }) : saved.name }), { direction: 'top', offset: [0, -8], className: 'tip' })
+        .bindTooltip(nameAndHow(gold ? t('map.pins.followed', { name: saved.name }) : saved.name, how), { direction: 'top', offset: [0, -8], className: 'tip' })
         .on('click', () => labelKept(saved))
         .addTo(myPinsLayer)
     }
@@ -2300,11 +2371,11 @@
     for (const saved of myPins) {
       const gold = !!saved.pin && markPart(saved.pin) === followedPart
       met ||= gold
-      flag(saved, gold)
+      flag(saved, gold, t(saved.temp ? 'map.pins.howRemove' : 'map.pins.howSaved'))
     }
     // Followed but not saved: a point sent with Send to game. Named as the game names it.
     const loose = gameFollows && !met && maps.length > 0 ? pinOfMark(maps, gameFollows) : null
-    if (loose && gameFollows) flag({ ...loose, name: gameFollows.name }, true)
+    if (loose && gameFollows) flag({ ...loose, name: gameFollows.name }, true, t('map.pins.howFollowed'))
   })
   $effect(() => {
     if (map && layers.mypins && !inside) myPinsLayer.addTo(map)
@@ -2605,11 +2676,18 @@
   // The route: a white line through its stops on this continent, along the way on foot from each to the next, and a disc
   // on each. A stop done is a dull disc with no number; the last has a ring more. While the journey's gold line leads to
   // the next stop, the white one starts there (routeLegs). A click on a disc opens its label.
-  const goldLeads = $derived.by(() => {
-    const stop = route.stops[route.next]
-    return !!stop && !!journeyGoal && journeyGoal.continent === stop.continent && Math.hypot(journeyGoal.at.x - stop.at.x, journeyGoal.at.y - stop.at.y) * YARDS_PER_UNIT < ARRIVE
-  })
-  const legs = $derived(routeLegs(route, goldLeads))
+  type End = Pick<Stop, 'continent' | 'at'>
+  // Whether that gold line leads to a place; a journey neither told leg by leg nor all on foot has no line.
+  const goldTo = (end: End | null | undefined): boolean =>
+    !!end && !!journeyGoal && (!!ahead || journeyGoal.walked) && journeyGoal.continent === end.continent && Math.hypot(journeyGoal.at.x - end.at.x, journeyGoal.at.y - end.at.y) * YARDS_PER_UNIT < ARRIVE
+  const legs = $derived(routeLegs(route, goldTo(route.stops[route.next])))
+  // The steps of the guide on the map (below), and the legs from each to the next: their ways are found with the route's.
+  const guideEnd = (p: GuidePlace): End | null => {
+    const zone = maps.find((m) => m.id === p.m)
+    return zone?.rect && zone.continent !== null ? { continent: zone.continent, at: unitsOfPlace(zone.rect, p.x, p.y) } : null
+  }
+  const guideSteps = $derived(guidePlaces.flatMap((s) => ((end) => (end ? [{ ...s, ...end }] : []))(guideEnd(s.at))))
+  const guideLegs = $derived(legsBetween(guideSteps))
   // The way of each leg, by its ends: asked one at a time, so that the journey's own is not kept waiting; null where there
   // is none. Asked again when the maps are read again: another game folder has another grid.
   let legWalks = $state.raw<Record<string, Point[] | null>>({})
@@ -2618,9 +2696,9 @@
     void maps
     legWalks = {}
   })
-  const legKey = ([a, b]: [Stop, Stop]): string => `${side} ${a.continent} ${a.at.x} ${a.at.y} ${b.at.x} ${b.at.y}`
+  const legKey = ([a, b]: [End, End]): string => `${side} ${a.continent} ${a.at.x} ${a.at.y} ${b.at.x} ${b.at.y}`
   $effect(() => {
-    const kept = legWalks, leg = layers.route ? legs.find((l) => kept[legKey(l)] === undefined) : undefined
+    const kept = legWalks, leg = [...(layers.route ? legs : []), ...(layers.guideline ? guideLegs : [])].find((l) => kept[legKey(l)] === undefined)
     if (!leg || legAsking) return
     legAsking = true
     const key = legKey(leg), [a, b] = leg
@@ -2629,20 +2707,22 @@
       legWalks = { ...legWalks, [key]: path?.points ?? null }
     })
   })
+  // The lines of legs on the continent shown. A leg still asked is not drawn yet; one with no way on foot is a straight line.
+  const legLines = (some: [End, End][]): L.LatLng[][] => some.flatMap((leg) => {
+    const way = leg[0].continent === continent ? legWalks[legKey(leg)] : undefined
+    return way === undefined ? [] : [(way ?? leg.map((end) => end.at)).map(at)]
+  })
   const routeLayer = L.layerGroup()
   $effect(() => {
     routeLayer.clearLayers()
-    // A leg still asked is not drawn yet; one with no way on foot is a straight line.
-    const line = legs.flatMap((leg) => {
-      const way = leg[0].continent === continent ? legWalks[legKey(leg)] : undefined
-      return way === undefined ? [] : [(way ?? leg.map((stop) => stop.at)).map(at)]
-    })
+    const line = legLines(legs)
     route.stops.forEach((stop, i) => {
       if (stop.continent !== continent) return
-      const done = i < route.next, last = i === route.stops.length - 1
-      const html = `<i></i>${done ? '' : `<b>${i + 1}</b>`}`
-      L.marker(at(stop.at), { keyboard: false, zIndexOffset: 600, icon: L.divIcon({ className: `stop${done ? ' done' : ''}${last ? ' last' : ''}`, iconSize: [16, 16], html }) })
-        .bindTooltip(Object.assign(document.createElement('span'), { textContent: stop.name }), { direction: 'top', offset: [0, -8], className: 'tip' })
+      // Of a loop, which goes round and round over the pins of what is gathered: small discs, and the number of the next one only.
+      const small = route.loop && i !== route.next, done = !route.loop && i < route.next, last = !route.loop && i === route.stops.length - 1
+      const html = `<i></i>${done || small ? '' : `<b>${i + 1}</b>`}`
+      L.marker(at(stop.at), { keyboard: false, zIndexOffset: 600, icon: L.divIcon({ className: `stop${small ? ' small' : ''}${done ? ' done' : ''}${last ? ' last' : ''}`, iconSize: [16, 16], html }) })
+        .bindTooltip(nameAndHow(stop.name, t('map.pins.howRemove')), { direction: 'top', offset: [0, -8], className: 'tip' })
         .on('click', () => labelKept(stop))
         .addTo(routeLayer)
     })
@@ -2656,32 +2736,45 @@
 
   // The guide of another addon (M14, as the preview of M14-F2): its current step and the three after it that have a
   // place, each on a blue disc with its number, the current one bigger and ringed in ivory; a blue line from the character
-  // to the current step, dotted and lighter on through the next ones. With no step placed, where the addon's arrow points:
-  // a disc with no number, and the line to it. The areas of the objectives are the Quests layer's.
+  // to the current step, dotted and lighter on through the next ones, both along the way on foot. With no step placed,
+  // where the addon's arrow points: a disc with no number, and the line to it. While the journey's gold line leads to that
+  // same place there is no blue one. The areas of the objectives are the Quests layer's.
+  const guideAim = $derived(guideSteps.length || !guideTarget ? null : guideEnd(guideTarget))
+  const guideTo = $derived(guideSteps.find((s) => s.current) ?? guideAim)
+  // The way from the character to it, found as the journey's: again when the character leaves it.
+  let guideWalk = $state.raw<{ key: string; points: Point[] } | null>(null)
+  let guideAsking = false, guideAskedAt = 0
+  $effect(() => {
+    const to = layers.guideline && !goldTo(guideTo) ? guideTo : null
+    if (!to || !me || me.continent !== to.continent) return void (guideWalk = null)
+    const key = `${to.continent} ${to.at.x} ${to.at.y}`, from = me.units
+    if (guideWalk?.key === key && restOf(guideWalk.points, from).off <= OFF_THE_WAY) return
+    if (guideAsking || Date.now() - guideAskedAt < ASK_EVERY) return
+    guideAsking = true
+    guideAskedAt = Date.now()
+    void window.twinmap.walk({ continent: to.continent, from: { ...from }, to: { ...to.at }, fromZ: floorAt ?? undefined, side: side as 'A' | 'H' }).then((path) => {
+      guideAsking = false
+      guideWalk = { key, points: path?.points ?? [from, to.at] }
+    })
+  })
   const guideLayer = L.layerGroup()
   $effect(() => {
     guideLayer.clearLayers()
-    const placed = (p: GuidePlace): L.LatLng | null => {
-      const zone = maps.find((m) => m.id === p.m)
-      return zone?.rect && zone.continent === continent ? at(unitsOfPlace(zone.rect, p.x, p.y)) : null
-    }
-    const steps = guidePlaces.flatMap((s) => ((ll) => (ll ? [{ ...s, ll }] : []))(placed(s.at)))
-    const target = steps.length || !guideTarget ? null : placed(guideTarget)
-    const first = steps.find((s) => s.current)?.ll ?? target
-    const here = me && me.continent === continent ? at(me.units) : null
+    const steps = guideSteps.filter((s) => s.continent === continent)
     const line = (points: L.LatLng[], colour: string, dotted: boolean): void => {
       for (const [color, weight] of [[COLOURS.edge, 7], [colour, 4]] as const) L.polyline(points, { color, weight, interactive: false, lineCap: 'round', ...(dotted && { dashArray: '0.1 10' }) }).addTo(guideLayer)
     }
-    if (here && first) line([here, first], COLOURS.guide, false)
-    if (steps.length > 1) line(steps.map((s) => s.ll), COLOURS.guideAhead, true)
+    // Its lines have a filter of their own: without them the discs still say where the steps are.
+    if (layers.guideline && guideWalk && me?.continent === continent) line(restOf(guideWalk.points, me.units).rest.map(at), COLOURS.guide, false)
+    if (layers.guideline) for (const leg of legLines(guideLegs)) line(leg, COLOURS.guideAhead, true)
     for (const s of [...steps].reverse()) {
       const size = s.current ? 26 : 21
-      L.marker(s.ll, { keyboard: false, zIndexOffset: s.current ? 660 : 650, icon: L.divIcon({ className: `guide-step${s.current ? ' now' : ''}`, iconSize: [size, size], html: `<b>${s.n}</b>` }) })
+      L.marker(at(s.at), { keyboard: false, zIndexOffset: s.current ? 660 : 650, icon: L.divIcon({ className: `guide-step${s.current ? ' now' : ''}`, iconSize: [size, size], html: `<b>${s.n}</b>` }) })
         .bindTooltip(Object.assign(document.createElement('span'), { textContent: t('app.guide.mapStep', { n: s.n, title: s.title }) }), { direction: 'top', offset: [0, -size / 2], className: 'tip' })
         .addTo(guideLayer)
     }
-    if (target && guideTarget) {
-      L.marker(target, { keyboard: false, zIndexOffset: 660, icon: L.divIcon({ className: 'guide-step now aim', iconSize: [26, 26], html: '<i></i>' }) })
+    if (guideAim?.continent === continent && guideTarget) {
+      L.marker(at(guideAim.at), { keyboard: false, zIndexOffset: 660, icon: L.divIcon({ className: 'guide-step now aim', iconSize: [26, 26], html: '<i></i>' }) })
         .bindTooltip(Object.assign(document.createElement('span'), { textContent: guideTarget.label ?? t('app.guide.target', { source: guideTarget.source }) }), { direction: 'top', offset: [0, -13], className: 'tip' })
         .addTo(guideLayer)
     }
@@ -2921,6 +3014,19 @@
             </label>
           {/each}
         </div>
+        {#if loopZone && onloop}
+          <!-- At the foot of Ore and of Herbs: a loop through what the list has ticked, in the zone in the middle of the map. -->
+          <div class="loop" role="group" aria-label={t('map.layers.loop.title', { zone: loopZone.name })}>
+            <b>{t('map.layers.loop.title', { zone: loopZone.name })}</b>
+            <div class="times">
+              {#each LOOP_MINUTES as minutes (minutes)}
+                <button class="btn" aria-pressed={loopMinutes === minutes} disabled={loopMaking} onclick={() => (localStorage.setItem('loopMinutes', String((loopMinutes = minutes))), (loopTold = null))}>{t('map.layers.loop.minutes', { count: minutes })}</button>
+              {/each}
+            </div>
+            <button class="btn" disabled={loopMaking || loopPlaces.pins.length < 3} onclick={makeLoop}>{t(loopMaking ? 'map.layers.loop.making' : route.stops.length && !route.loop ? 'map.layers.loop.replace' : 'map.layers.loop.make')}</button>
+            <span class="num" role="status">{loopTold?.of === loopPlaces ? loopTold.text : loopPlaces.pins.length ? t('map.layers.loop.places', { count: loopPlaces.pins.length }) : t('map.layers.loop.none')}</span>
+          </div>
+        {/if}
       </div>
     {/if}
     <div class="menu layers" id="layers" role="group" aria-label={t('map.layers.menu')}>
@@ -2988,7 +3094,9 @@
   {#if inside && inside.bosses.length && !pinned}
     <ol class="menu bosses" in:fly={drop()} out:fade={gone}>
       {#each bossList as boss (boss)}
-        <li class:dead={dead.has(nameOfBoss(boss))}>{gameName(boss)}</li>
+        <li class:dead={dead.has(nameOfBoss(boss))}>
+          {#if lootOf(inside.id, boss)}<button onclick={() => openBoss(inside!.id, boss, gameName(inside!.name))}>{gameName(boss)}</button>{:else}{gameName(boss)}{/if}
+        </li>
       {/each}
     </ol>
   {/if}
@@ -3255,6 +3363,32 @@
   .kindlist .scroll {
     overflow-y: auto;
   }
+  .loop {
+    flex: none;
+    display: grid;
+    gap: 8px;
+    width: 0;
+    min-width: 100%;
+    box-sizing: border-box;
+    padding: 8px 12px 10px;
+    border-top: 1px solid var(--bronze-700);
+    color: var(--text);
+  }
+  .loop b {
+    font-weight: 600;
+  }
+  .loop .times {
+    display: flex;
+    gap: 6px;
+  }
+  .loop .times .btn {
+    flex: 1;
+    padding-inline: 4px;
+  }
+  .loop .num {
+    font: var(--t-small);
+    color: var(--text-dim);
+  }
   .kindlist .kind {
     height: 24px;
     font: 400 14.5px/20px var(--font);
@@ -3430,6 +3564,10 @@
       0 0 0 1.5px var(--map-edge),
       inset 0 0 0 1.5px var(--plate-ink),
       inset 0 0 0 3px var(--gold);
+  }
+  .map :global(.stop.small i) {
+    inset: 4px;
+    border-width: 2px;
   }
   .map :global(.stop.done i) {
     border-color: var(--text-dim);
@@ -3638,6 +3776,19 @@
     color: var(--map-dead);
     text-decoration: line-through;
   }
+  .bosses button {
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    color: inherit;
+    text-decoration: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  .bosses button:hover {
+    color: var(--gold);
+  }
   .bosses .dead {
     color: var(--text-dim);
     text-decoration: line-through;
@@ -3667,6 +3818,7 @@
     gap: 4px;
     color: var(--text-dim);
   }
+  .map :global(.tip .how),
   .map :global(.tip .reward) {
     color: var(--text-dim);
   }

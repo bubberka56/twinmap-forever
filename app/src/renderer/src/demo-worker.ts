@@ -8,7 +8,7 @@
 // The readers of the app reach for Node's Buffer when they are called (never as they load): it is there by then.
 import { Buffer } from './demo-node'
 ;(globalThis as { Buffer?: unknown }).Buffer = Buffer
-import { doerIndex, itemSources, questieOf, search, searchIndex, type Questie } from '../../main/questie'
+import { bossDrops, doerIndex, itemSources, questieOf, search, searchIndex, type Questie } from '../../main/questie'
 import { ownQuests, type Told } from '../../main/own-quests'
 import { walker, type Tracker, type Walker } from '../../main/walk'
 import { startPrices } from '../../main/prices'
@@ -21,7 +21,7 @@ import type { Travel } from '../../shared/services'
 import type { Found } from '../../shared/search'
 
 const beside = (file: string): string => new URL(file, (self as unknown as { location: Location }).location.href.replace(/assets\/[^/]*$/, '')).href
-const text = (file: string): Promise<string | null> => fetch(beside(file)).then((r) => (r.ok ? r.text() : null)).catch(() => null)
+const text = (file: string): Promise<string | null> => fetch(beside(file), { cache: 'no-cache' }).then((r) => (r.ok ? r.text() : null)).catch(() => null)
 
 let questie: Promise<Questie | null> | null = null
 const questieDb = (): NonNullable<typeof questie> => (questie ??= text('questie.txt').then((t) => (t ? questieOf(t, 'enUS') : null)))
@@ -62,6 +62,10 @@ async function answer(call: string, args: unknown[]): Promise<unknown> {
   if (call === 'item-sources') {
     const db = await questieDb()
     return db && Number.isInteger(args[0]) ? itemSources(db, args[0] as number) : undefined
+  }
+  if (call === 'boss-drops') {
+    const db = await questieDb()
+    return db && Number.isInteger(args[0]) && Array.isArray(args[1]) ? bossDrops(db, args[0] as number, args[1] as number[]) : undefined
   }
   // The quests of the visitor's own character (Told in main/own-quests.ts): the pins and the log, as the app tells its window.
   if (call === 'quests') {

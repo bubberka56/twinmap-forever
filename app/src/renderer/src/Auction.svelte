@@ -7,7 +7,7 @@
   // as approved on design/ah/mock.html (design/ui.md, section 5). The game's categories on the left,
   // a row for each item with its kinds, the page of an item with what is on sale cheapest first, a
   // search that forgives a letter, and the line Blizzard's terms ask for. Data: shared/ah.ts.
-  import { afterCut, sellAt, ahItems, buyN, cheaperAt, dealLimit, dealsOf, DEAL_KINDS, typical, usualOf, type DayLows, type DealKind, ALERT_WHEN, alertLowest, type Alert, type AlertWhen, categoriesOf, disenchantOf, disenchantValue, houseLine, houseNumber, lowestOf, nextPrices, countsAt, ownedOf, priceOf, scanned, SELL_FAR_UNDER, suffixOf, REGIONS, rulesetName, rulesetOf, RULESETS, search, sideName, type AhItem, type AhNames, type Category, type History, type Home, type House, type HouseHints, type Kind, type Listing, type Owned, type OwnedPlace, type PricesTold, type Region, type Side, cheapestOf, craftOf, materialOf, FEW_ON_SALE, VENDORS_AT_LEAST, type Craft } from '../../shared/ah'
+  import { afterCut, sellAt, ahItems, buyN, cheaperAt, dealLimit, dealsOf, DEAL_KINDS, typical, usualOf, type DayLows, type DealKind, ALERT_WHEN, alertLowest, type Alert, type AlertWhen, categoriesOf, disenchantOf, disenchantValue, houseLine, houseNumber, priceAt, linkOfKey, lowestOf, nextPrices, countsAt, ownedOf, priceOf, scanned, SELL_FAR_UNDER, suffixOf, REGIONS, rulesetName, rulesetOf, RULESETS, search, sideName, type AhItem, type AhNames, type Category, type History, type Home, type House, type HouseHints, type Kind, type Listing, type Owned, type OwnedPlace, type PricesTold, type Region, type Side, cheapestOf, craftOf, materialOf, FEW_ON_SALE, VENDORS_AT_LEAST, type Craft } from '../../shared/ah'
   import { coins, QUALITY_TEXT as QUALITY_COLORS, typeOf, type ItemFacts } from '../../shared/items'
   import { firstName, type Known } from '../../shared/characters'
   import { heldBy, planOf, recipeOf, type ShoppingLists } from '../../shared/shopping'
@@ -18,6 +18,7 @@
   import { columns } from './columns'
   import { untrack } from 'svelte'
   import Glyph from './Glyph.svelte'
+  import { itemTip } from './item-tip.svelte'
   import Stops from './Stops.svelte'
   import { openWowhead } from './wowhead.svelte'
   import Why from './Why.svelte'
@@ -120,7 +121,7 @@
     return [...rows].sort((a, b) => (sort.up ? by(a, b) : by(b, a)))
   }
   const found = $derived(
-    order(search(items, filters), browseSort, (it, by) => (by === 'star' ? Number(it.kinds.some((k) => starred(k.key))) : by === 'name' ? it.name : by === 'lowest' ? it.lowest : by === 'typical' ? Math.min(...it.kinds.map((k) => k.typical)) : by === 'available' ? it.available : by === 'beside' ? (lowAt(bw?.listing, it.kinds.map((k) => k.key)) ?? Infinity) / it.lowest : it.vendor)),
+    order(search(items, filters), browseSort, (it, by) => (by === 'star' ? Number(it.kinds.some((k) => starred(k.key))) : by === 'name' ? it.name : by === 'lowest' ? it.lowest : by === 'typical' ? Math.min(...it.kinds.map((k) => k.typical)) : by === 'available' ? it.available : by === 'read' ? rowRead(it) : by === 'beside' ? (lowAt(bw?.listing, it.kinds.map((k) => k.key)) ?? Infinity) / it.lowest : it.vendor)),
   )
   const SHOWN = 300 // rows drawn at once: more on asking
   let most = $state(SHOWN)
@@ -262,10 +263,15 @@
     if (view === 'item') view = 'list'
   }
 
+  const DAY = 86_400_000
   const snapshot = $derived(listing ? Date.parse(listing.snapshot) : 0)
   const old = $derived(listing ? now - snapshot : 0)
   // When the prices are of: a scan may be days old, and says its day then.
-  const asOf = $derived(scans && old >= 86_400_000 ? `${day(snapshot, { day: 'numeric', month: 'short' })}, ${clock(snapshot)}` : clock(snapshot))
+  const atOf = (ms: number): string => (scans && now - ms >= DAY ? `${day(ms, { day: 'numeric', month: 'short' })}, ${clock(ms)}` : clock(ms))
+  const asOf = $derived(atOf(snapshot))
+  // The prices scans stopped before their end have read since: how many, and when the last. With any, each price says its age.
+  const newer = $derived(Object.values(listing?.newer ?? {})), newest = $derived(newer.reduce((last, at) => Math.max(last, at * 1000), 0))
+  const rowRead = (it: { kinds: { key: string; lowest: number }[] }): number => (listing ? priceAt(listing, it.kinds.reduce((a, b) => (b.lowest < a.lowest ? b : a)).key) : 0) // of the price in its row
   const age = (ms: number): string => (ms < 2 * 3_600_000 ? t('auction.age.minutes', { count: Math.round(ms / 60_000) }) : ms < 48 * 3_600_000 ? t('auction.age.hours', { count: Math.round(ms / 3_600_000) }) : t('auction.age.days', { count: Math.round(ms / 86_400_000) }))
   // A text with two {names} cut around them, for the fields put in the middle of it: before, between, after.
   const cut2 = (key: Key, a: string, b: string): [string, string, string] => {
@@ -534,6 +540,9 @@
   <th aria-sort={sort?.by === by ? (sort.up ? 'ascending' : 'descending') : undefined}><button class="sort" class:on={sort?.by === by} onclick={() => set(sort)}>{label}{#if sort?.by === by}<svg viewBox="0 0 10 10" aria-hidden="true"><path d={sort.up ? 'M1 7h8L5 2z' : 'M1 3h8L5 8z'} /></svg>{/if}</button></th>
 {/snippet}
 
+<!-- When a price was read, in the list: red past a day, as on top. -->
+{#snippet readCell(at: number)}<td class="dim"><span class:late={now - at > DAY}>{age(now - at)}</span></td>{/snippet}
+
 {#snippet spark(h: History | undefined)}
   {@const pts = placed(h, '24h', listing!.snapshot)}
   {@const lo = Math.min(...pts.map((x) => x.low))}
@@ -730,7 +739,7 @@
       <div class="kinds">
         {#if !out('item')}<button class="back" onclick={() => ((view = from ?? 'list'), (from = null))}>‹ {t('auction.page.back', { place: from ? YOURS[from]() : typed.trim() ? t('auction.page.theSearch') : category_(category) })}</button>{/if}
         {#each it.kinds as x (x.key)}
-          <button class="kind" class:on={x.key === k.key} onclick={() => (page = { id: it.id, key: x.key })}><span style:color={QUALITY_COLORS[it.quality]}>{x.suffix || it.name}{levelOf(it)}</span><span>{@render money(x.lowest)}</span></button>
+          <button class="kind" class:on={x.key === k.key} onclick={() => (page = { id: it.id, key: x.key })}><span style:color={QUALITY_COLORS[it.quality]} use:itemTip={{ item: it.id, key: linkOfKey(x.key), still: true }}>{x.suffix || it.name}{levelOf(it)}</span><span>{@render money(x.lowest)}</span></button>
         {/each}
       </div>
       <div class="mid">
@@ -745,6 +754,7 @@
           <div><small>{t('auction.page.available')}</small><span>{num(k.available)}</span></div>
           <div><small>{t('auction.page.vendorGives')}</small><span>{@render money(it.vendor)}</span></div>
         </div>
+        {#if newer.length}{@const at = priceAt(listing, k.key)}<p class="note"><b>{t('auction.scans.readAt', { time: atOf(at) })}</b> · <span class:late={now - at > DAY}>{age(now - at)}</span></p>{/if}
         {#if besides.length && house}
           <div class="hs">
             {@render houseCard(t('auction.beside.here', { number: houseNumber(house) }), listing, k.key, null, false)}
@@ -891,7 +901,7 @@
               {@const onSale = !!byId.get(o.id)}
               {#if o.who !== ownedSorted[i - 1]?.who}<tr class="who"><td colspan="9" style:color={colorOf(o.who)}>{o.who}</td></tr>{/if}
               <tr data-key={o.key} data-who={o.who} data-place={o.place} class:item={onSale} tabindex={onSale ? 0 : undefined} onclick={() => onSale && pick(o.id, o.key, 'mine')} onkeydown={(e) => onSale && e.key === 'Enter' && pick(o.id, o.key, 'mine')}>
-                <td><span class="nm">{@render icon(o.id)}<span class="n" style:color={QUALITY_COLORS[o.quality]}>{o.name}{o.suffix ? ` ${o.suffix}` : ''}</span></span></td>
+                <td><span class="nm" use:itemTip={{ item: o.id, key: linkOfKey(o.key), still: true }}>{@render icon(o.id)}<span class="n" style:color={QUALITY_COLORS[o.quality]}>{o.name}{o.suffix ? ` ${o.suffix}` : ''}</span></span></td>
                 <td class="dim">{t(`auction.place.${PLACE[o.place]}`)}</td>
                 <td>{num(o.n)}</td>
                 <td><Why>{#if o.sell.price}{@render money(o.sell.price)}{:else}<span class="off">{t('auction.mine.setOwn')}</span>{/if}{#if o.far}{' '}<span class="few">!</span>{/if}{#snippet tip()}{@render sellTip(o)}{#if o.far}{@const [farBefore, farAfter] = around('auction.scans.sellLow', 'price')}<span class="few">{farBefore}{@render money(o.typ)}{farAfter}</span>{/if}{/snippet}</Why></td>
@@ -928,7 +938,7 @@
         {#each auctionsSorted as a, i (a.who + a.id)}
           {#if a.who !== auctionsSorted[i - 1]?.who}<tr class="who"><td colspan="6" style:color={colorOf(a.who)}>{a.who}</td></tr>{/if}
           <tr class="item" class:under={a.again !== null} data-auction={a.id} onclick={() => pick(a.item, a.key, 'auctions')}>
-            <td><span class="nm">{@render icon(a.item)}<span class="n" style:color={QUALITY_COLORS[a.quality]}>{a.name}{a.suffix ? ` ${a.suffix}` : ''}</span>{#if a.n > 1}<span class="more">× {num(a.n)}</span>{/if}</span></td>
+            <td><span class="nm" use:itemTip={{ item: a.item, key: linkOfKey(a.key), still: true }}>{@render icon(a.item)}<span class="n" style:color={QUALITY_COLORS[a.quality]}>{a.name}{a.suffix ? ` ${a.suffix}` : ''}</span>{#if a.n > 1}<span class="more">× {num(a.n)}</span>{/if}</span></td>
             <td>{@render money(a.each)}</td>
             <td>{@render money(a.lowest)}</td>
             <td>
@@ -964,7 +974,7 @@
               {@const lowest = alertLowest(a, listing)}
               {#if a.who !== here[i - 1]?.who}<tr class="who"><td colspan={demo ? 5 : 6} style:color={colorOf(a.who)}>{a.who}</td></tr>{/if}
               <tr data-alert={a.t} data-met={a.met ?? ''} class:item={lowest !== undefined} onclick={(e) => lowest !== undefined && !(e.target as Element).closest('button') && pick(a.item, a.key ?? items.find((it) => it.id === a.item)?.kinds[0]?.key ?? '', 'alerts')}>
-                <td><span class="nm">{@render icon(a.item)}<span class="n" style:color={QUALITY_COLORS[f?.[1] ?? 1]}>{a.name}</span>{#if a.key === null}<span class="more">{t('auction.alerts.anyKind')}</span>{/if}</span></td>
+                <td><span class="nm" use:itemTip={{ item: a.item, key: linkOfKey(a.key ?? ''), still: true }}>{@render icon(a.item)}<span class="n" style:color={QUALITY_COLORS[f?.[1] ?? 1]}>{a.name}</span>{#if a.key === null}<span class="more">{t('auction.alerts.anyKind')}</span>{/if}</span></td>
                 <td>{#if a.when === 'appears'}{t('auction.when.appears')}{:else}{@const [before, after] = around(`auction.alerts.${a.when}`, 'price')}{before}{@render money(a.price)}{after}{/if}</td>
                 <td>{#if lowest !== undefined}{@render money(lowest)}{:else}<span class="off">{t('auction.alerts.notOnSale')}</span>{/if}</td>
                 <td>{#if a.met}{@const time = clock(Date.parse(a.met))}{@const [before, after] = around('auction.alerts.metAt', 'price', { time })}<span class="met">● {#if a.at !== null}{before}{@render money(a.at)}{after}{:else}{t('auction.alerts.met', { time })}{/if}</span>{:else}<span class="dim">{t('auction.alerts.waiting')}</span>{/if}</td>
@@ -991,7 +1001,7 @@
       {#if listing}
         <div class="when">
           <b>{t(scans ? 'auction.tools.scannedAt' : 'auction.tools.pricesOf', { time: asOf })}</b>
-          {#if scans}<span class:bad={old > 86_400_000} title={prices?.error}>{age(old)}</span>{:else if prices?.error}<span class="bad" title={prices.error}>{t('auction.tools.notUpdated', { age: age(old) })}</span>{:else if now < nextPrices(listing.snapshot)}{t('auction.tools.nextAround', { time: clock(snapshot + 3_600_000) })}{:else}{age(old)}{/if}
+          {#if scans}<span class:bad={old > DAY} title={prices?.error}>{age(old)}</span>{#if newer.length}{' · '}{t('auction.scans.newer', { count: num(newer.length), time: atOf(newest) })}{/if}{:else if prices?.error}<span class="bad" title={prices.error}>{t('auction.tools.notUpdated', { age: age(old) })}</span>{:else if now < nextPrices(listing.snapshot)}{t('auction.tools.nextAround', { time: clock(snapshot + 3_600_000) })}{:else}{age(old)}{/if}
         </div>
       {/if}
       {#if house && demo}<span class="itshouse">{houseLine(house)}</span>{:else if house}<button class="pickhouse" aria-expanded={choosing} onclick={() => (choosing ? (choosing = false) : startChoosing())}>{houseLine(house)}</button>{/if}
@@ -1122,25 +1132,27 @@
               {/if}
             </div>
           {/if}
+          {#if listing.part}<p class="note pad">{t('auction.scans.part')}</p>{/if}
           <table class="list" use:columns={'ah-browse'}>
-            <thead><tr>{#each [['name', t('auction.browse.name'), true], ['lowest', t('auction.browse.lowest')], ['typical', t('auction.browse.typical')], ['available', t('auction.browse.available')], ['vendor', t('auction.browse.vendor')], ...(bw ? [['beside', t('auction.beside.blackwater'), true]] : [])] as [by, label, text] (by)}{@render head(by as string, label as string, browseSort, (s) => (browseSort = turn(s, by as string, !!text)))}{/each}<th>{t('auction.browse.hours')}</th>{@render head('star', '★', browseSort, (s) => (browseSort = turn(s, 'star', false)))}</tr></thead>
+            <thead><tr>{#each [['name', t('auction.browse.name'), true], ['lowest', t('auction.browse.lowest')], ['typical', t('auction.browse.typical')], ['available', t('auction.browse.available')], ['vendor', t('auction.browse.vendor')], ...(bw ? [['beside', t('auction.beside.blackwater'), true]] : []), ...(newer.length ? [['read', t('auction.scans.read')]] : [])] as [by, label, text] (by)}{@render head(by as string, label as string, browseSort, (s) => (browseSort = turn(s, by as string, !!text)))}{/each}<th>{t('auction.browse.hours')}</th>{@render head('star', '★', browseSort, (s) => (browseSort = turn(s, 'star', false)))}</tr></thead>
             <tbody>
               {#each found.slice(0, most) as it (it.id)}
                 {@const many = it.kinds.length > 1}
                 {@const k = it.kinds[0]!}
                 <tr class="item" data-id={it.id} onclick={() => (many ? ((open = new Set(open.has(it.id) ? [...open].filter((x) => x !== it.id) : [...open, it.id]))) : pick(it.id, k.key, 'list'))}>
-                  <td><span class="nm">{@render icon(it.id)}<span class="n" style:color={QUALITY_COLORS[it.quality]}>{it.name}</span>{#if many}<span class="more">{open.has(it.id) ? '▾' : '▸'} {t('auction.browse.kinds', { count: it.kinds.length })}</span>{/if}</span></td>
+                  <td><span class="nm" use:itemTip={{ item: it.id, key: linkOfKey(many ? '' : k.key), still: true }}>{@render icon(it.id)}<span class="n" style:color={QUALITY_COLORS[it.quality]}>{it.name}</span>{#if many}<span class="more">{open.has(it.id) ? '▾' : '▸'} {t('auction.browse.kinds', { count: it.kinds.length })}</span>{/if}</span></td>
                   <td>{#if many}<span class="dim">{t('auction.browse.from')}&nbsp;</span>{/if}{@render money(it.lowest * times(it))}</td>
                   <td>{#if !many}{@render money(k.typical * times(it))}{/if}</td>
                   <td>{num(it.available)}</td>
                   <td>{@render money(it.vendor * times(it))}</td>
                   {#if bw}<td>{@render besideCell(it.kinds.map((x) => x.key), it.lowest, times(it))}</td>{/if}
+                  {#if newer.length}{@render readCell(rowRead(it))}{/if}
                   <td class="sp">{#if sparks.snapshot === listing.snapshot && sparks.of[k.key]}{@render spark(sparks.of[k.key])}{/if}</td>
                   <td class="st">{#if !many}{@render starOf(k.key)}{/if}</td>
                 </tr>
                 {#if many && open.has(it.id)}
                   {#each it.kinds as x (x.key)}
-                    <tr class="item kind" onclick={() => pick(it.id, x.key, 'list')}><td style:color={QUALITY_COLORS[it.quality]}>{x.suffix || t('auction.browse.plainRow')}{levelOf(it)}</td><td>{@render money(x.lowest * times(it))}</td><td>{@render money(x.typical * times(it))}</td><td>{num(x.available)}</td><td></td>{#if bw}<td>{@render besideCell([x.key], x.lowest, times(it))}</td>{/if}<td></td><td class="st">{@render starOf(x.key)}</td></tr>
+                    <tr class="item kind" onclick={() => pick(it.id, x.key, 'list')}><td><span class="n" style:color={QUALITY_COLORS[it.quality]} use:itemTip={{ item: it.id, key: linkOfKey(x.key), still: true }}>{x.suffix || t('auction.browse.plainRow')}{levelOf(it)}</span></td><td>{@render money(x.lowest * times(it))}</td><td>{@render money(x.typical * times(it))}</td><td>{num(x.available)}</td><td></td>{#if bw}<td>{@render besideCell([x.key], x.lowest, times(it))}</td>{/if}{#if newer.length}{@render readCell(priceAt(listing, x.key))}{/if}<td></td><td class="st">{@render starOf(x.key)}</td></tr>
                   {/each}
                 {/if}
               {/each}
@@ -1164,7 +1176,7 @@
               <tbody>
                 {#each cheaper.slice(0, most) as c (c.key)}
                   <tr class="item" tabindex="0" data-key={c.key} onclick={() => pick(c.id, c.key, 'houses')} onkeydown={(e) => e.key === 'Enter' && pick(c.id, c.key, 'houses')}>
-                    <td><span class="nm">{@render icon(c.id)}<span class="n" style:color={QUALITY_COLORS[c.quality]}>{c.name}</span></span></td>
+                    <td><span class="nm" use:itemTip={{ item: c.id, key: linkOfKey(c.key), still: true }}>{@render icon(c.id)}<span class="n" style:color={QUALITY_COLORS[c.quality]}>{c.name}</span></span></td>
                     <td>{@render money(c.here)}</td>
                     <td>{@render money(c.there)}</td>
                     <td><span class="up">{pct(c.there / c.here - 1)}</span></td>
@@ -1197,7 +1209,7 @@
                 {#each deals.slice(0, most) as d (d.key)}
                   {@const row = { ...d, kind: dealKind }}
                   <tr class="item" tabindex="0" data-key={d.key} onclick={() => pick(d.id, d.key, 'deals')} onkeydown={(e) => e.key === 'Enter' && pick(d.id, d.key, 'deals')}>
-                    <td><span class="nm">{@render icon(d.id)}<span class="n" style:color={QUALITY_COLORS[d.it.quality]}>{d.name}</span></span></td>
+                    <td><span class="nm" use:itemTip={{ item: d.id, key: linkOfKey(d.key), still: true }}>{@render icon(d.id)}<span class="n" style:color={QUALITY_COLORS[d.it.quality]}>{d.name}</span></span></td>
                     <td>{@render money(d.lowest)}</td>
                     <td><Why>{@render money(d.worth)}{#snippet tip()}{@render worthTip(row)}{/snippet}</Why></td>
                     <td><Why><span class="up">{pct(-d.under)}</span>{#snippet tip()}<span class="row"><span>{t('auction.deals.lowestNow')}</span><span>{@render money(d.lowest)}</span></span><span class="row"><span>{t(`auction.deals.worth.${dealKind}`)}</span><span>{@render money(d.worth)}</span></span>{/snippet}</Why></td>
@@ -1238,7 +1250,7 @@
               <tbody>
                 {#each recipeRows as c (c.spell)}
                   <tr class="item" tabindex="0" data-key={c.item} onclick={() => pick(c.item, `${c.item}`, 'crafting')} onkeydown={(e) => e.key === 'Enter' && e.target === e.currentTarget && pick(c.item, `${c.item}`, 'crafting')}>
-                    <td><span class="nm">{@render icon(c.item)}<span class="n" style:color={QUALITY_COLORS[c.quality]}>{c.name}</span>{#if c.makes > 1}<span class="more">× {c.makes}</span>{/if}{#if c.cooldown}<Why><span class="tag cd">{t('auction.crafting.cooldown')}</span>{#snippet tip()}{t('auction.crafting.cooldownTip')}{/snippet}</Why>{/if}<button class="mats" aria-expanded={craftOpen.has(c.spell)} onclick={(e) => (e.stopPropagation(), (craftOpen = new Set(craftOpen.has(c.spell) ? [...craftOpen].filter((x) => x !== c.spell) : [...craftOpen, c.spell])))}>{craftOpen.has(c.spell) ? '▾' : '▸'} {t('auction.crafting.materials', { count: c.materials.length })}</button></span></td>
+                    <td><span class="nm" use:itemTip={{ item: c.item, still: true }}>{@render icon(c.item)}<span class="n" style:color={QUALITY_COLORS[c.quality]}>{c.name}</span>{#if c.makes > 1}<span class="more">× {c.makes}</span>{/if}{#if c.cooldown}<Why><span class="tag cd">{t('auction.crafting.cooldown')}</span>{#snippet tip()}{t('auction.crafting.cooldownTip')}{/snippet}</Why>{/if}<button class="mats" aria-expanded={craftOpen.has(c.spell)} onclick={(e) => (e.stopPropagation(), (craftOpen = new Set(craftOpen.has(c.spell) ? [...craftOpen].filter((x) => x !== c.spell) : [...craftOpen, c.spell])))}>{craftOpen.has(c.spell) ? '▾' : '▸'} {t('auction.crafting.materials', { count: c.materials.length })}</button></span></td>
                     <td class="dim">{lines[c.line] ?? ''}</td>
                     <td>{#if c.cost === null}<span class="off">{t('auction.crafting.notAllOnSale')}</span>{:else}<Why>{@render money(c.cost)}{#snippet tip()}{@render costTip(c)}{/snippet}</Why>{/if}</td>
                     <td>{#if c.sells !== null}<Why>{@render money(c.sells)}{#if c.onSale < FEW_ON_SALE}{' '}<span class="few">!</span>{/if}{#snippet tip()}{@render sellsTip(c)}{/snippet}</Why>{:else}<span class="off">{t('auction.beside.notOnSale')}</span>{/if}</td>
@@ -1249,7 +1261,7 @@
                   {#if craftOpen.has(c.spell)}
                     {#each c.materials as m (m.item)}
                       <tr class="item kind" tabindex="0" data-key={m.item} onclick={() => pick(m.item, `${m.item}`, 'crafting')} onkeydown={(e) => e.key === 'Enter' && pick(m.item, `${m.item}`, 'crafting')}>
-                        <td><span class="nm">{@render icon(m.item)}<span class="n" style:color={QUALITY_COLORS[facts[m.item]?.[1] ?? 1]}>{t('auction.crafting.times', { count: m.n, item: nameOfItem(m.item) })}</span></span></td>
+                        <td><span class="nm" use:itemTip={{ item: m.item, still: true }}>{@render icon(m.item)}<span class="n" style:color={QUALITY_COLORS[facts[m.item]?.[1] ?? 1]}>{t('auction.crafting.times', { count: m.n, item: nameOfItem(m.item) })}</span></span></td>
                         <td></td>
                         <td>{#if m.each !== null}{@render money(m.n * m.each)}{:else}<span class="off">{t('auction.beside.notOnSale')}</span>{/if}</td>
                         <td class="dim">{#if m.from === 'vendor'}<span class="tag vendor">{t('auction.mine.better.vendor')}</span>{:else if m.each !== null}{@const [b, a] = around('auction.crafting.each', 'price')}{b}{@render money(m.each)}{a}{/if}</td>
@@ -1267,7 +1279,7 @@
               <tbody>
                 {#each shopRows as r (r.item)}
                   <tr class="item" tabindex="0" data-key={r.item} onclick={() => pick(r.item, `${r.item}`, 'crafting')} onkeydown={(e) => e.key === 'Enter' && e.target === e.currentTarget && pick(r.item, `${r.item}`, 'crafting')}>
-                    <td><span class="nm">{@render icon(r.item)}<span class="n" style:color={QUALITY_COLORS[r.quality]}>{r.name}</span></span></td>
+                    <td><span class="nm" use:itemTip={{ item: r.item, still: true }}>{@render icon(r.item)}<span class="n" style:color={QUALITY_COLORS[r.quality]}>{r.name}</span></span></td>
                     <td>{num(r.need)}</td>
                     <td>{num(r.has)}</td>
                     <td>{#if r.miss}<span class="down">{num(r.miss)}</span>{:else}<span class="up">{t('auction.crafting.ready')}</span>{/if}</td>
@@ -1289,7 +1301,7 @@
             <tbody>
               {#each favRows as r (r.key)}
                 <tr class="item" data-key={r.key} onclick={() => pick(r.id, r.key, 'fav')}>
-                  <td><span class="nm">{@render icon(r.id)}<span class="n" style:color={QUALITY_COLORS[r.quality]}>{r.name}</span></span></td>
+                  <td><span class="nm" use:itemTip={{ item: r.id, key: linkOfKey(r.key), still: true }}>{@render icon(r.id)}<span class="n" style:color={QUALITY_COLORS[r.quality]}>{r.name}</span></span></td>
                   <td>{#if r.k}{@render money(r.k.lowest)}{:else}<span class="off">{t('auction.beside.notOnSale')}</span>{/if}</td>
                   <td>{#if r.k}{@render money(r.k.typical)}{/if}</td>
                   <td>{@render trend(r.day, t('auction.mine.hoursTip'), r.day ? clock(Date.parse(r.day.at)) : '')}</td>
@@ -1929,7 +1941,8 @@
   .tot.houses .seg {
     margin-left: 0;
   }
-  .note.bad {
+  .note.bad,
+  .late {
     color: var(--objective);
   }
   /* The houses beside (M26-F3): green where it costs less than here, red where more. */

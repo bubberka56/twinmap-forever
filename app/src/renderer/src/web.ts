@@ -97,7 +97,9 @@ else if (!inApp) {
     retakePortrait: call('retake-portrait', undefined),
     savePortrait: () => Promise.resolve(), // a browser downloads the picture by itself (Items.svelte)
     onTips: on('tips'),
+    askTip: call('ask-tip', undefined),
     itemSources: call('item-sources', { sold: [], drops: [], found: [] }),
+    bossDrops: call('boss-drops', { drops: [], many: [] }),
     onPrices: on('prices'),
     onPricesBeside: () => {}, // the houses beside stay on the computer (M26-F3)
     ahHouse: call('ah-house', undefined),

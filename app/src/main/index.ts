@@ -10,11 +10,13 @@ import { keep, keptFrom } from '../shared/kept'
 import { burnt } from '../shared/hdr'
 import { modelFrom, pictureDue, portraitsFrom, wornKey, type Portraits, type PortraitsTold } from '../shared/portrait'
 import { heldOf, mergeSheet, sheetNewsFrom, sheetsFrom, type Sheets } from '../shared/sheet'
+import { ITEM_LINES_FILE } from '../shared/item-stats'
 import { ITEMS_FILE, type ItemFacts } from '../shared/items'
 import { forWindow, linkKey, linkStatus, lostPercent, type LinkSnapshot } from '../shared/link'
 import { headsFrom, logFrom, progressFrom, shownFrom, type QuestsStatus } from '../shared/quests'
 import type { Found } from '../shared/search'
-import { tipsFrom, type ItemSources, type Tips } from '../shared/tips'
+import { askable, tipsFrom, type ItemSources, type Tips } from '../shared/tips'
+import type { BossDrops } from '../shared/loot'
 import { groupFrom } from '../shared/group'
 import { arrived, inboxFrom, marksNews, pinFrom, routeNewsFrom, stepFrom, takenFrom } from '../shared/send'
 import { guideAskFrom } from '../shared/guide'
@@ -29,12 +31,12 @@ import { gameWrittenAt, mapBehind } from './keys'
 import { homeAddress, LAN_PORT, startLan, type Lan, type Served } from './lan'
 import { startLink } from './link'
 import { startBosses } from './bosses'
-import { sendLog, startGameLog, type Ask } from './gamelog'
+import { savedStrip, sendLog, startGameLog, type Ask } from './gamelog'
 import { startScans } from './scans'
 import { describe, fault, pageError, startHealth } from './health'
 import { startLog } from './log'
 import { questieStamp } from './questie'
-import type { Answer, Asked, Placed, Sources } from './questie-worker'
+import type { Answer, Asked, Placed, Drops, Sources } from './questie-worker'
 import startQuestieWorker from './questie-worker?nodeWorker'
 import { sendSamples, startSamples } from './samples'
 import { langFor, langNow, offerAll, offered, planned, setLang, t } from '../shared/i18n'
@@ -177,18 +179,19 @@ function numbered<E>(): { add: (waiting: E) => number; take: (id: number) => E |
 function startQuests(
   gameFolder: string | null,
   tell: (status: QuestsStatus) => void,
-): { show: (section: unknown, log?: unknown, objectives?: unknown) => void; search: (typed: string) => Promise<Found[]>; sources: (item: number) => Promise<ItemSources>; placed: (asks: Ask[], maps: string | null) => Promise<boolean[]>; stop: () => void } {
-  const NONE: ItemSources = { sold: [], drops: [], found: [] }
+): { show: (section: unknown, log?: unknown, objectives?: unknown) => void; search: (typed: string) => Promise<Found[]>; sources: (item: number) => Promise<ItemSources>; drops: (npc: number, items: number[]) => Promise<BossDrops>; placed: (asks: Ask[], maps: string | null) => Promise<boolean[]>; stop: () => void } {
+  const NONE: ItemSources = { sold: [], drops: [], found: [] }, NO_DROPS: BossDrops = { drops: [], many: [] }
   const ALL = (asks: Ask[]): Promise<boolean[]> => Promise.resolve(asks.map(() => true))
-  if (!gameFolder) return { show: () => {}, search: () => Promise.resolve([]), sources: () => Promise.resolve(NONE), placed: ALL, stop: () => {} }
+  if (!gameFolder) return { show: () => {}, search: () => Promise.resolve([]), sources: () => Promise.resolve(NONE), drops: () => Promise.resolve(NO_DROPS), placed: ALL, stop: () => {} }
   const worker = startQuestieWorker({ workerData: { gameFolder, lang: langNow() } })
   // A search waits for the answer that carries its number.
-  const asked = numbered<(found: Found[]) => void>(), askedSources = numbered<(sources: ItemSources) => void>(), askedPlaced = numbered<{ answer: (placed: boolean[]) => void; fail: (why: Error) => void }>()
+  const asked = numbered<(found: Found[]) => void>(), askedSources = numbered<(sources: ItemSources) => void>(), askedDrops = numbered<(drops: BossDrops) => void>(), askedPlaced = numbered<{ answer: (placed: boolean[]) => void; fail: (why: Error) => void }>()
   let dead = false
   const post = (message: Asked): void => worker.postMessage(message)
-  worker.on('message', (told: QuestsStatus | Answer | Sources | Placed) => {
+  worker.on('message', (told: QuestsStatus | Answer | Sources | Drops | Placed) => {
     if ('placed' in told) return void askedPlaced.take(told.id)?.answer(told.placed)
     if ('sources' in told) return void askedSources.take(told.id)?.(told.sources)
+    if ('drops' in told) return void askedDrops.take(told.id)?.(told.drops)
     if (!('found' in told)) return tell(told)
     asked.take(told.id)?.(told.found)
   })
@@ -196,6 +199,7 @@ function startQuests(
   const gone = (): void => {
     for (const answer of asked.drain()) answer([])
     for (const answer of askedSources.drain()) answer(NONE)
+    for (const answer of askedDrops.drain()) answer(NO_DROPS)
     // What QuestieDB has cannot be told: the sessions wait in the game's file for the app to open again.
     dead = true
     for (const { fail } of askedPlaced.drain()) fail(new Error('QuestieDB could not be read'))
@@ -217,6 +221,7 @@ function startQuests(
     },
     search: (typed) => new Promise((answer) => post({ search: typed, id: asked.add(answer) })),
     sources: (item) => new Promise((answer) => post({ sources: item, id: askedSources.add(answer) })),
+    drops: (npc, items) => new Promise((answer) => post({ boss: npc, items, id: askedDrops.add(answer) })),
     placed: (asks, maps) =>
       new Promise((answer, fail) => {
         if (dead) return fail(new Error('QuestieDB could not be read'))
@@ -470,6 +475,16 @@ function createWindow(): void {
     },
     updatesItself() && settings.noUpdates !== true,
     () => flightMasters() === true,
+    // The addon adds a still line beside its strip, unless the player has chosen without, and tells the player (Strip.lua).
+    (edge) => {
+      record.say(`filter: the strip at the ${edge} edge comes sharpened, the addon is asked for the line beside it`)
+      if (!gameFolder || !addonHearsFonts(gameFolder)) return
+      try {
+        send(addonsFolder(gameFolder), { filter: true }, true)
+      } catch {
+        record.say('filter: not told, the way to the addon is not ready')
+      }
+    },
   )
   // The Pause button: the app stops reading the strip and asks the addon to stop drawing it, for this run
   // of the app and that session of the game's interface alone. The part "pause" is a number new at every
@@ -572,7 +587,7 @@ function createWindow(): void {
     // before the map is ready (the Character panels, at the start) waits for it: answered missing, the page would drop it.
     // So do the items' facts, made again at most starts and asked for once by the panels that show names (inbox issue 43).
     const item = /^\/(items|pictures)\/(\d+)\.png$/.exec(path)
-    if (item || path === `/${ITEMS_FILE}`) await tiles.settled()
+    if (item || path === `/${ITEMS_FILE}` || path === `/${ITEM_LINES_FILE}`) await tiles.settled()
     const status = tiles.status()
     const file = status.state === 'ready' ? servedFile(status.folder, path) : null
     let bytes = file ? await readFile(file).catch(() => null) : null
@@ -682,6 +697,7 @@ function createWindow(): void {
   asks('search', (typed: unknown): Promise<Found[]> => (typeof typed === 'string' ? quests.search(typed.slice(0, 80)) : Promise.resolve([])))
   // Who sells an item, who drops it, where it is found: for its popup.
   asks('item-sources', (item: unknown): Promise<ItemSources> => (Number.isInteger(item) && (item as number) > 0 ? quests.sources(item as number) : Promise.resolve({ sold: [], drops: [], found: [] })))
+  asks('boss-drops', (npc: unknown, items: unknown): Promise<BossDrops> => (Number.isInteger(npc) && Array.isArray(items) && items.length <= 200 && items.every(Number.isInteger) ? quests.drops(npc as number, items as number[]) : Promise.resolve({ drops: [], many: [] })))
   // The way on foot between two points of a continent, for the line of the journey.
   asks('walk', (asked: unknown): Promise<WalkPath> => {
     const ask = walkAskFrom(asked)
@@ -869,6 +885,24 @@ function createWindow(): void {
     }
     tellTips()
   }
+  // The tooltip of an item no character has had (M10-F21), asked of the game while it is linked: the part "tips", the last
+  // items a popup showed without one, a send every ASK_EVERY at most (each send takes a name of the bank of fonts). The
+  // answer comes with the sheet, as the others do. One asked is not asked again while it is among the last.
+  const ASK_EVERY = 2000, ASK_MOST = 20
+  let wanted: string[] = [], asking: ReturnType<typeof setTimeout> | null = null
+  asks('ask-tip', (key: unknown): void => {
+    if (!askable(key) || tips[key] || wanted.includes(key) || !gameFolder || !channel || !addonHearsFonts(gameFolder)) return
+    if (linkStatus(link.snapshot(), Date.now()).kind !== 'connected') return
+    wanted = [...wanted.filter((k) => !tips[k]), key].slice(-ASK_MOST)
+    asking ??= setTimeout(() => {
+      asking = null
+      try {
+        send(addonsFolder(gameFolder!), { tips: wanted }, true)
+      } catch {
+        wanted = [] // the way to the game is not there: asked again at the next look
+      }
+    }, ASK_EVERY)
+  })
   // What the app holds of each sheet, told to the addon. A character whose book is here without the tooltips of its spells
   // (an app from before M20-F16 took them and left them out: the addon will not send them again) is told it is held at
   // revision 0, so that the addon sends it all again; until a sheet with its book comes, once a run.
@@ -1289,7 +1323,7 @@ function createWindow(): void {
     record.note('link', heard.kind === 'update-app' || heard.kind === 'update-addon' || heard.kind === 'unreadable' || heard.kind === 'hidden' ? `${heard.word}: ${heard.line}` : heard.word)
     if ((heard.kind === 'lost' || heard.kind === 'unreadable' || heard.kind === 'hidden') && heard.kind !== heardBefore && Date.now() - stripLookedAt > STRIP_LOOK_EVERY) {
       const strip = link.strip()
-      if (strip) (stripLookedAt = Date.now()), record.say(`strip: ${strip}`)
+      if (strip) (stripLookedAt = Date.now()), record.say(`strip: ${strip}${gameFolder ? `; ${savedStrip(gameFolder)}` : ''}`)
     }
     heardBefore = heard.kind
     // The game changed under an open app: the server sent it a key (it reaches the game's cache when the game closes), or
