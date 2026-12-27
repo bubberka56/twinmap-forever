@@ -20,7 +20,7 @@ local REFRESH = 30    -- resend an unchanged section this often: nothing acks an
 local START_DELAY = 5 -- seconds after entering the world
 -- How the strip is drawn, the values of the camouflage trials that hid it best on a real screen:
 -- each look of a block stays up this long, and a color channel is at one of these two levels.
-local SHOWN = 0.07    -- seconds (light build: the app reads 20 times a second, every look must stay up longer than 50 ms)
+local SHOWN = 0.03    -- seconds
 local OFF, ON = 0, 50 / 255
 
 local MAGIC1, MAGIC2 = 0xC7, 0x1B
