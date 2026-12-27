@@ -12,7 +12,7 @@ import { look } from './health'
 import { startInside, type Inside, type InsideReport } from './minimap'
 
 // Tuning knobs.
-const READ_EVERY = 50 // ms (light build: 20 reads a second; the addon shows each look 70 ms, so every look is seen at least once)
+const READ_EVERY = 15 // ms: a block stays up 50 ms, so it is seen about three times
 const IDLE_EVERY = 500 // ms between looks at a minimized game's window, or at a recorded session while paused
 const FIND_EVERY = 3000 // ms between looks for the game's window while it is not open
 const EDGE_KEPT = 5000 // ms without a strip before the edges of the window are read in turn again, one a read

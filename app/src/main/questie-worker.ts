@@ -9,6 +9,7 @@ import type { BossDrops } from '../shared/loot'
 import { readFileSync } from 'node:fs'
 import type { GameMap } from '../shared/maps'
 import { ABOUT_NPC, type Ask } from './gamelog'
+import { gatherMatePins } from './gathermate'
 import { setLang } from '../shared/i18n'
 import { bossDrops, doerIndex, fixedPins, itemSources, metWhereQuestieSays, openQuestie, placed, questLog, questMoney, questPins, search, searchIndex, shownFromLog, withLog, withSteps } from './questie'
 
@@ -40,7 +41,14 @@ const mapsOf = (file: string | null): GameMap[] | null => {
   return maps.read
 }
 const tell = (status: QuestsStatus | Answer | Sources | Drops | Placed): void => parentPort?.postMessage(status)
-tell({ questie: db?.version ?? null, pins: [], fixed: db ? fixedPins(db) : [] })
+const fixed = db ? fixedPins(db) : []
+// Local build: GatherMate2's ore and herbs where QuestieDB has none (the zones Forever added).
+try {
+  fixed.push(...gatherMatePins((workerData as { gameFolder: string }).gameFolder, fixed))
+} catch {
+  // GatherMate2 missing or unreadable: QuestieDB's alone, as before.
+}
+tell({ questie: db?.version ?? null, pins: [], fixed })
 // The names to search, read once: twenty thousand items that nothing else decodes.
 const index = db ? searchIndex(db) : []
 const doers = db ? doerIndex(db) : []
